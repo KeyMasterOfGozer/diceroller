@@ -49,25 +49,31 @@ export class DiceRollerApi extends Construct {
     const sharedBundling: BundlingOptions = {
       minify: true,
       sourceMap: true,
-      target: 'node20',
+      target: 'node24',
     };
 
+    // Each function gets its own stack-managed log group. This replaces the
+    // deprecated `logRetention` prop, which made CDK deploy an extra helper
+    // Lambda (on a CDK-chosen Node runtime) just to set retention.
     function makeFn(
       ctx: Construct,
       fnId: string,
       entryFile: string,
       extraEnv?: Record<string, string>
     ) {
+      const logGroup = new logs.LogGroup(ctx, `${fnId}Logs`, {
+        retention: logs.RetentionDays.TWO_WEEKS,
+      });
       return new NodejsFunction(ctx, fnId, {
         entry: path.join(HANDLERS_DIR, entryFile),
         handler: 'handler',
-        runtime: lambda.Runtime.NODEJS_20_X,
+        runtime: lambda.Runtime.NODEJS_24_X,
         architecture: lambda.Architecture.ARM_64,
         timeout: cdk.Duration.seconds(30),
         memorySize: 256,
         environment: { ...sharedEnv, ...extraEnv },
         bundling: sharedBundling,
-        logRetention: logs.RetentionDays.TWO_WEEKS,
+        logGroup,
       });
     }
 
@@ -80,14 +86,14 @@ export class DiceRollerApi extends Construct {
       DNDBEYOND_SECRET_ARN: dndBeyondSecret.secretArn,
     });
 
-    // Admin Lambda — log group names are /aws/lambda/<functionName>
+    // Admin Lambda — reads the other functions' stack-managed log groups
     const adminFn = makeFn(this, 'AdminFn', 'admin.ts', {
       USER_POOL_ID:        userPool.userPoolId,
-      LOG_GROUP_ME:        `/aws/lambda/${meFn.functionName}`,
-      LOG_GROUP_CHARACTERS:`/aws/lambda/${charactersFn.functionName}`,
-      LOG_GROUP_MACROS:    `/aws/lambda/${macrosFn.functionName}`,
-      LOG_GROUP_SHARING:   `/aws/lambda/${sharingFn.functionName}`,
-      LOG_GROUP_DNDBEYOND: `/aws/lambda/${dndBeyondFn.functionName}`,
+      LOG_GROUP_ME:        meFn.logGroup.logGroupName,
+      LOG_GROUP_CHARACTERS:charactersFn.logGroup.logGroupName,
+      LOG_GROUP_MACROS:    macrosFn.logGroup.logGroupName,
+      LOG_GROUP_SHARING:   sharingFn.logGroup.logGroupName,
+      LOG_GROUP_DNDBEYOND: dndBeyondFn.logGroup.logGroupName,
     });
 
     // ── IAM: DynamoDB access ──────────────────────────────────────────────
@@ -113,9 +119,8 @@ export class DiceRollerApi extends Construct {
     }));
 
     // Restrict CloudWatch access to the five non-admin Lambda log groups — no wildcard.
-    // adminFn is intentionally excluded: including it would create a circular CDK dependency
-    // (adminFn's role policy would reference adminFn.functionName before the function exists),
-    // and LOG_GROUP_ADMIN is not set in the env so the handler never queries its own logs.
+    // adminFn is intentionally excluded: LOG_GROUP_ADMIN is not set in the env, so the
+    // handler never queries its own logs.
     const logFunctions = [meFn, charactersFn, macrosFn, sharingFn, dndBeyondFn];
     adminFn.addToRolePolicy(new iam.PolicyStatement({
       actions: [
@@ -124,8 +129,8 @@ export class DiceRollerApi extends Construct {
         'logs:DescribeLogStreams',
       ],
       resources: logFunctions.flatMap(fn => [
-        `arn:aws:logs:${cdk.Stack.of(this).region}:${cdk.Stack.of(this).account}:log-group:/aws/lambda/${fn.functionName}`,
-        `arn:aws:logs:${cdk.Stack.of(this).region}:${cdk.Stack.of(this).account}:log-group:/aws/lambda/${fn.functionName}:*`,
+        `arn:aws:logs:${cdk.Stack.of(this).region}:${cdk.Stack.of(this).account}:log-group:${fn.logGroup.logGroupName}`,
+        `arn:aws:logs:${cdk.Stack.of(this).region}:${cdk.Stack.of(this).account}:log-group:${fn.logGroup.logGroupName}:*`,
       ]),
     }));
 

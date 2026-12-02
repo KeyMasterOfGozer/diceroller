@@ -72,8 +72,21 @@ function getLambdas() {
 }
 
 // ── Tail logs ─────────────────────────────────────────────────────────────────
+// Functions log to stack-managed groups, so ask Lambda which group each one uses.
+function logGroupFor(functionName) {
+  try {
+    const name = execSync(
+      `aws${profileFlag} lambda get-function-configuration --function-name ${functionName} ` +
+      `--query "LoggingConfig.LogGroup" --output text`,
+      { encoding: 'utf8' }
+    ).trim();
+    if (name && name !== 'None') return name;
+  } catch { /* fall through to the Lambda default */ }
+  return `/aws/lambda/${functionName}`;
+}
+
 function tailLogs(functionName) {
-  const logGroup = `/aws/lambda/${functionName}`;
+  const logGroup = logGroupFor(functionName);
   console.log(`📋  Tailing: ${logGroup}`);
   console.log('    Press Ctrl+C to stop.\n');
 
